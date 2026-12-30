@@ -66,5 +66,12 @@ tests/live.py claude work        # a real Claude Code. Also: many, sleep. And `p
 
 ## Making a release
 
-Change the version in `Cargo.toml` and `Cargo.lock`, and push a tag like `v0.5.1`. GitHub builds the programs and the image, and
-puts the checksums with them.
+Every change to `main` comes in through a pull request. If it changes what people install, it also sets the next version in
+`Cargo.toml`: 0.5.1 for a fix, 0.6.0 for a feature. Run `cargo check` after that, so `Cargo.lock` follows. The pull request can't
+be merged without it.
+
+Merging releases it: once the tests pass, GitHub makes the tag, the programs, the checksums and the Docker image. If something fails,
+nothing is published, and running it again goes on from there.
+
+Without GitHub's machines, `scripts/release.sh` does the same from a Mac with Docker. It only builds and tries everything, until you add
+`--publish`.
