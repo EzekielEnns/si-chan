@@ -72,3 +72,6 @@ be merged without it.
 
 Merging releases it: once the tests pass, GitHub makes the tag, the programs, the checksums and the Docker image. If something fails,
 nothing is published, and running it again goes on from there.
+
+Without GitHub's machines, `scripts/release.sh` does the same from a Mac with Docker. It only builds and tries everything, until you add
+`--publish`.
