@@ -1,0 +1,87 @@
+# A tag like v0.5.1 makes a release: the program for each system, checksums, and the Docker image.
+# It stays a draft until everything is in it.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag is the version
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+      - run: gh release create "$TAG" --draft --verify-tag --title "SI-chan ${TAG#v}" --generate-notes
+
+  program:
+    needs: draft
+    strategy:
+      matrix:
+        include:
+          - { name: linux-amd64, os: ubuntu-latest }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: darwin-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: darwin-amd64, os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      NAME: ${{ matrix.name }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          mkdir out
+          if [ -n "$TARGET" ]; then
+            rustup target add "$TARGET"
+            cargo build --release --locked --target "$TARGET"
+            cp "target/$TARGET/release/chan" out/
+          else
+            docker build --target program --output out .
+          fi
+      - run: tar -czf "chan-$NAME.tar.gz" -C out chan
+      - run: gh release upload "$TAG" "chan-$NAME.tar.gz"
+
+  publish:
+    needs: program
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checksums
+        run: |
+          gh release download "$TAG" --pattern '*.tar.gz'
+          sha256sum chan-*.tar.gz > SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS
+      - name: The image, from the same programs
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for a in amd64 arm64; do mkdir -p "image/$a" && tar -xzf "chan-linux-$a.tar.gz" -C "image/$a"; done
+          cat > image/Dockerfile <<'DOCKER'
+          FROM scratch
+          ARG TARGETARCH
+          COPY ${TARGETARCH}/chan /chan
+          ENV CHAN_DIR=/data
+          VOLUME /data
+          EXPOSE 7400
+          ENTRYPOINT ["/chan", "serve"]
+          CMD ["chan"]
+          DOCKER
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            -t "$image:${TAG#v}" -t "$image:latest" image
+      - run: gh release edit "$TAG" --draft=false --latest

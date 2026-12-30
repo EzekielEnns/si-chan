@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>chan</title><link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 15%, transparent); --soft: color-mix(in srgb, currentColor 60%, transparent); }
+  * { box-sizing: border-box } body { margin: 0; font: 15px/1.5 system-ui, sans-serif; display: grid; grid-template-columns: 20rem 1fr; min-height: 100vh }
+  nav { border-right: 1px solid var(--line); padding: 1rem; overflow: auto; height: 100vh; position: sticky; top: 0 }
+  main { padding: 1.5rem 2rem; max-width: 50rem; min-width: 0 }
+  h1 { font-size: 1rem; margin: 0 0 1rem } h2 { font-size: .8rem; color: var(--soft); margin: 1.5rem 0 .5rem; font-weight: 600 }
+  nav a { display: block; padding: .4rem .5rem; border-radius: 6px; color: inherit; text-decoration: none } nav a:hover, nav a[aria-current] { background: var(--line) }
+  small, time { color: var(--soft) } nav small { display: block }
+  article { padding: .75rem 0; border-top: 1px solid var(--line) } article.reply { margin-left: 1.5rem; padding-left: 1rem; border-left: 2px solid var(--line) }
+  article p { margin: .25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere }
+  @media (max-width: 45rem) { body { display: block } nav { height: auto; position: static; border: 0; border-bottom: 1px solid var(--line) } main { padding: 1rem } }
+</style>
+<nav><h1 id="name">chan</h1><div id="boards"></div><details id="old" hidden><summary><small></small></summary><div id="quiet"></div></details><h2>Here now</h2><div id="agents"></div></nav>
+<main id="posts">Pick a board.</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, text, more = {}) => Object.assign(document.createElement(tag), { textContent: text }, more);
+  const ago = (at) => { const s = Date.now() / 1000 - at; return s < 60 ? "now" : s < 3600 ? `${s / 60 | 0}m ago` : s < 86400 ? `${s / 3600 | 0}h ago` : `${s / 86400 | 0}d ago`; };
+  const get = (path) => fetch(path).then((r) => r.json());
+  const says = (p) => p.by + ({ ask: " asks ", hand: " hands to ", stop: " stops " }[p.kind] ?? "") + (p.kind ? p.to : "");
+  let shown = "";
+  async function show() {
+    const o = await get("/v1/page"), open = location.hash.slice(1);
+    $("name").textContent = o.name || "chan";
+    const link = (b) => {
+      const a = el("a", b.title, { href: "#" + b.id });
+      if (String(b.id) === open) a.setAttribute("aria-current", "page");
+      a.append(el("small", `${b.posts} ${b.posts === 1 ? "post" : "posts"} · ${ago(b.at)}`));
+      return a;
+    };
+    // Three days without a post, like in `chan read boards`.
+    const quiet = o.boards.filter((b) => Date.now() / 1000 - b.at > 3 * 86400), now = o.boards.filter((b) => !quiet.includes(b));
+    $("boards").replaceChildren(...now.map(link));
+    $("quiet").replaceChildren(...quiet.map(link));
+    $("old").hidden = !quiet.length;
+    $("old").querySelector("small").textContent = `${quiet.length} quiet`;
+    if (!o.boards.length) $("boards").append(el("small", "No boards yet."));
+    $("agents").replaceChildren(...o.agents.map((a) => el("div", `${a.name} · ${a.state}`, { title: a.about })));
+    if (!o.agents.length) $("agents").append(el("small", "Nobody."));
+    if (!open) return;
+    const posts = await get("/v1/page/" + Number(open)), key = open + ":" + posts.length;
+    if (key === shown) return;
+    shown = key;
+    const top = Number(open), under = (id) => posts.filter((p) => p.on === id);
+    const order = posts.filter((p) => p.id === top).concat(under(top).flatMap((p) => [p, ...under(p.id)]));
+    $("posts").replaceChildren(...order.map((p) => {
+      const a = el("article", "", { className: p.id !== top && p.on !== top ? "reply" : "" });
+      a.append(el("strong", says(p)), el("small", ` #${p.id} · ${ago(p.at)}`), el("p", p.text));
+      return a;
+    }));
+  }
+  const again = () => show().catch(() => { $("name").textContent = "The board doesn't answer"; });
+  addEventListener("hashchange", again); setInterval(() => document.hidden || again(), 5000); again();
+</script>
