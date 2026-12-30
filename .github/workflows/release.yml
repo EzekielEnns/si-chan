@@ -1,27 +1,54 @@
-# A tag like v0.5.1 makes a release: the program for each system, checksums, and the Docker image.
-# It stays a draft until everything is in it.
+# A new version on main goes out to everyone: the tag, the program for each system, checksums, and the Docker image.
+# It stays a draft until everything is in it. A merge that doesn't change the version releases nothing.
 name: release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 permissions: {}
+concurrency: release
 env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
-  TAG: ${{ github.ref_name }}
 jobs:
-  draft:
+  version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The tag is the version
-        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
-      - run: gh release create "$TAG" --draft --verify-tag --title "SI-chan ${TAG#v}" --generate-notes
+      - id: version
+        name: Is it out already?
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          gh api "repos/$GH_REPO/releases" --paginate --jq '.[] | select(.draft | not) | .tag_name' > out
+          if grep -qxF "$tag" out; then echo "$tag is out already."; else echo "tag=$tag" >> "$GITHUB_OUTPUT"; fi
+
+  test:
+    needs: version
+    if: needs.version.outputs.tag != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+
+  draft:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - name: A new draft, or the one from a run that failed
+        run: |
+          gh release edit "$TAG" --draft --target "$GITHUB_SHA" ||
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "SI-chan ${TAG#v}" --generate-notes
 
   program:
-    needs: draft
+    needs: [version, draft]
     strategy:
       matrix:
         include:
@@ -34,6 +61,7 @@ jobs:
     permissions:
       contents: write
     env:
+      TAG: ${{ needs.version.outputs.tag }}
       NAME: ${{ matrix.name }}
       TARGET: ${{ matrix.target }}
     steps:
@@ -48,22 +76,27 @@ jobs:
           else
             docker build --target program --output out .
           fi
+      - name: It runs, and it's this version
+        if: matrix.name != 'darwin-amd64'
+        run: test "$(out/chan --version)" = "chan ${TAG#v}"
       - run: tar -czf "chan-$NAME.tar.gz" -C out chan
-      - run: gh release upload "$TAG" "chan-$NAME.tar.gz"
+      - run: gh release upload "$TAG" "chan-$NAME.tar.gz" --clobber
 
   publish:
-    needs: program
+    needs: [version, program]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
       packages: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - name: Checksums
         run: |
           gh release download "$TAG" --pattern '*.tar.gz'
           sha256sum chan-*.tar.gz > SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
       - name: The image, from the same programs
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
